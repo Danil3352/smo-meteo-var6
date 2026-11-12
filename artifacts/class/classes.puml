@@ -1,4 +1,3 @@
-
 @startuml
 title СМО. Вариант №6. Диаграмма классов\nТкач Данил, гр. 5130904/40101
 skinparam style strictuml
@@ -11,6 +10,11 @@ class Request {
     - startTime: double
     - endTime: double
     --
+    + id(): int
+    + sourceId(): int
+    + arrivalTime(): double
+    + markStarted(now: double): void
+    + markFinished(now: double): void
     + waitingTime(): double
     + serviceTime(): double
 }
@@ -45,19 +49,25 @@ class PlacementDispatcher {
     + refusedFor(sourceId: int): int
 }
 
-
 class SelectionDispatcher {
     - buffer: Buffer
     - devices: List<Device>
     - model: Simulation
     - pointer: int
     - batchIds: List<int>
+    - activeBatch: bool
+    - activeSourceId: int
+    - inService: int
     --
     + onEvicted(requestId: int): void
+    + onFinished(request: Request): void
     + dispatch(now: double, canStartBatch: bool): void
+    + hasActiveBatch(): bool
+    + activeSourceId(): int
+    + inService(): int
     - chooseBatch(): void
+    - findFreeDevice(): int
 }
-
 
 class Device {
     - id: int
@@ -90,59 +100,43 @@ class Simulation {
     + showResults(): void
 }
 
-note bottom of PlacementDispatcher
-receive() учитывает отказ по sourceId
-вытесненной заявки (Д1ОО2).
-end note
-
 Source ..> Request : создаёт
 Simulation --> Source : запускает генерацию
 Simulation --> PlacementDispatcher : передаёт заявку
-PlacementDispatcher --> Buffer : размещает заявку
-PlacementDispatcher --> SelectionDispatcher : уведомляет о вытеснении
+PlacementDispatcher --> Buffer : ставит и вытесняет
+PlacementDispatcher --> SelectionDispatcher : onEvicted()
 SelectionDispatcher --> Buffer : выбирает заявки
 SelectionDispatcher "1" --> "1..*" Device : назначает заявки
 SelectionDispatcher --> Simulation : планирует завершение
-Simulation --> SelectionDispatcher : запускает выбор
-Simulation --> Device : обрабатывает событие освобождения
+Simulation --> SelectionDispatcher : dispatch(), onFinished()
+Simulation --> Device : завершает обслуживание
 Buffer "1" o-- "0..*" Request : хранит
 Device "1" --> "0..1" Request : обслуживает
 
 note right of SelectionDispatcher
-Д2Б5: batchIds — ожидающие заявки
-фиксированного пакета одного источника.
-После формирования пакет не расширяется.
-onEvicted() удаляет вытесненную заявку
-из batchIds, если она там находилась.
+Д2Б5: в системе только один активный пакет.
+Он содержит ожидающие заявки одного источника.
+Новые заявки его не расширяют.
 
-Если batchIds пуст, следующий пакет
-можно выбрать при очередном освобождении
-прибора, даже если другие приборы ещё
-обрабатывают заявки предыдущего пакета.
+batchIds — ожидающие ID текущего пакета.
+inService — заявки пакета на приборах.
+activeBatch сохраняется, даже если batchIds пуст,
+пока inService > 0.
 
-Если все приборы свободны, новый пакет
-можно сформировать после генерации заявки.
+После последнего finish() сбрасываем пакет,
+затем выбираем следующий по приоритету.
+Первый запуск — при полном простое системы.
 Д2П2: pointer — кольцевой указатель.
 end note
 
 note bottom of Simulation
-В events хранятся время, тип и данные события.
-step() обрабатывает ближайшее событие:
-генерацию заявки или завершение обслуживания.
-
-После события модель вызывает dispatch().
-canStartBatch разрешает сформировать
-новый пакет при освобождении прибора
-или при полностью свободных приборах.
-
-В пошаговом режиме отображаются календарь,
-буфер, приборы, указатель и статистика (ОД3).
-Времена ожидания и обслуживания собираются
-отдельно для каждого источника.
-
-showResults() выводит две таблицы ОР1:
-характеристики источников
-и коэффициенты использования приборов.
+Календарь содержит времена, типы и данные событий.
+При генерации receive() работает только с буфером.
+При завершении прибора вызывается onFinished().
+После обоих типов событий вызывается dispatch().
+Пошаговый режим показывает активный пакет и счётчик.
+При полном буфере Д1ОО2 используется по принятой модели;
+сочетание свободного прибора и полного буфера
+требует уточнения у преподавателя.
 end note
-
 @enduml
