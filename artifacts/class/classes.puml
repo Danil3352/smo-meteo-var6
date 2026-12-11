@@ -65,6 +65,7 @@ class SelectionDispatcher {
     + hasActiveBatch(): bool
     + activeSourceId(): int
     + inService(): int
+    + verbose(): bool
     - chooseBatch(): void
     - findFreeDevice(): int
 }
@@ -91,14 +92,62 @@ class Simulation {
     - events: PriorityQueue
     - currentTime: double
     - generationEndTime: double
+    - verbose: bool
+    - generationLimit: int
+    - generatedTotal: int
     - waitsBySource: Map<int, List<double>>
     - servicesBySource: Map<int, List<double>>
     --
+    + Simulation(..., verbose: bool, generationLimit: int)
     + step(): bool
     + scheduleFinish(requestId: int, deviceId: int, time: double): void
     + runAuto(): void
     + showResults(): void
+    + statistics(): RunStatistics
+    + verbose(): bool
 }
+
+class StudyParameters <<struct>> {
+    + sources: int
+    + devices: int
+    + capacity: int
+    + horizon: double
+    + minInterval: double
+    + maxInterval: double
+    + meanService: double
+    + seed: uint32
+}
+
+class RunSourceStatistics <<struct>> {
+    + generated: int
+    + refused: int
+    + completed: int
+    + sumWait: double
+    + sumWaitSquares: double
+    + sumService: double
+    + sumServiceSquares: double
+}
+
+class RunDeviceStatistics <<struct>> {
+    + served: int
+    + busyTime: double
+}
+
+class RunStatistics <<struct>> {
+    + sources: List<RunSourceStatistics>
+    + devices: List<RunDeviceStatistics>
+    + realizationTime: double
+}
+
+RunStatistics o-- RunSourceStatistics
+RunStatistics o-- RunDeviceStatistics
+Simulation ..> RunStatistics : statistics()
+StudyParameters ..> Simulation : задает конфигурацию
+note bottom of StudyParameters
+runStatisticalStudy() — свободная функция,
+проводит N0 = 100, N1, N2... и сравнивает p.
+Учёт ОР1/статистика не изменяют дисциплины СМО.
+end note
 
 Source ..> Request : создаёт
 Simulation --> Source : запускает генерацию
@@ -135,6 +184,8 @@ note bottom of Simulation
 При завершении прибора вызывается onFinished().
 После обоих типов событий вызывается dispatch().
 Пошаговый режим показывает активный пакет и счётчик.
+Автоматический режим запускает модель с лимитом N заявок,
+дообслуживает очередь и возвращает RunStatistics.
 При полном буфере Д1ОО2 используется по принятой модели;
 сочетание свободного прибора и полного буфера
 требует уточнения у преподавателя.

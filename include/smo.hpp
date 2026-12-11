@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+// Одна заявка на анализ телеметрии.
 class Request {
 public:
     Request() = default;
@@ -59,6 +60,28 @@ private:
     std::vector<Request> requests_;
 };
 
+// Сводные значения одного завершённого прогона СМО.
+struct RunSourceStatistics {
+    int generated = 0;
+    int refused = 0;
+    int completed = 0;
+    double sumWait = 0.0;
+    double sumWaitSquares = 0.0;
+    double sumService = 0.0;
+    double sumServiceSquares = 0.0;
+};
+
+struct RunDeviceStatistics {
+    int served = 0;
+    double busyTime = 0.0;
+};
+
+struct RunStatistics {
+    std::vector<RunSourceStatistics> sources;
+    std::vector<RunDeviceStatistics> devices;
+    double realizationTime = 0.0;
+};
+
 class SelectionDispatcher;
 class Simulation;
 
@@ -106,6 +129,7 @@ public:
     bool hasActiveBatch() const { return activeBatch_; }
     int activeSourceId() const { return activeSourceId_; }
     int inService() const { return inService_; }
+    bool verbose() const;
     int pointerDeviceId() const { return pointer_ + 1; }
     const std::vector<int>& batchIds() const { return batchIds_; }
 
@@ -127,12 +151,15 @@ class Simulation {
 public:
     Simulation(int sourceCount, int deviceCount, int bufferCapacity,
                double generationEndTime, double minInterval,
-               double maxInterval, double meanServiceTime, unsigned seed);
+               double maxInterval, double meanServiceTime, unsigned seed,
+               bool verbose = true, int generationLimit = 0);
 
     bool step();
     void scheduleFinish(int requestId, int deviceId, double time);
     void runAuto();
     void showResults() const;
+    RunStatistics statistics() const;
+    bool verbose() const { return verbose_; }
 
 private:
     struct Event {
@@ -159,6 +186,9 @@ private:
     std::uint64_t nextOrder_ = 0;
     double currentTime_ = 0;
     double generationEndTime_;
+    bool verbose_ = true;
+    int generationLimit_ = 0;
+    int generatedTotal_ = 0;
     std::map<int, std::vector<double>> waitsBySource_;
     std::map<int, std::vector<double>> servicesBySource_;
 };

@@ -6,10 +6,21 @@
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
+#include <sstream>
 #include <utility>
 
 namespace
 {
+
+    template <typename T>
+    void cell(const T& value, int width) {
+        std::ostringstream out;
+        out << std::fixed << std::setprecision(3) << value;
+        const std::string s = out.str();
+        int symbols = 0;
+        for (unsigned char c : s) if ((c & 0xC0) != 0x80) ++symbols;
+        std::cout << std::string(std::max(0, width - symbols), ' ') << s << " |";
+    }
 
     double average(const std::vector<double>& values) {
         if (values.empty()) return 0.0;
@@ -108,10 +119,10 @@ void PlacementDispatcher::receive(const Request& request)
         Request victim = buffer_.evictLowestPriority();
         ++refusedBySource_[victim.sourceId()];
         selection_.onEvicted(victim.id());
-        std::cout << "  [Д1ОО2] Вытеснена заявка " << victim.id() << " источника И" << victim.sourceId() << "\n";
+        if (selection_.verbose()) std::cout << "  [Д1ОО2] Вытеснена заявка " << victim.id() << " источника И" << victim.sourceId() << "\n";
     }
     buffer_.put(request);
-    std::cout << "  [Д1ОЗ2] Заявка " << request.id() << " (И" << request.sourceId() << ") поставлена в конец буфера\n";
+    if (selection_.verbose()) std::cout << "  [Д1ОЗ2] Заявка " << request.id() << " (И" << request.sourceId() << ") поставлена в конец буфера\n";
 }
 
 int PlacementDispatcher::refusedFor(int sourceId) const
@@ -154,12 +165,14 @@ SelectionDispatcher::SelectionDispatcher(Buffer& buffer, std::vector<Device>& de
     model_(model)
 {}
 
+bool SelectionDispatcher::verbose() const { return model_.verbose(); }
+
 void SelectionDispatcher::onEvicted(int requestId)
 {
     auto it = std::find(batchIds_.begin(), batchIds_.end(), requestId);
     if (it != batchIds_.end()) {
         batchIds_.erase(it);
-        std::cout << "  [Д2Б5] Вытесненная заявка " << requestId << " удалена из ожидающих заявок пакета\n";
+        if (verbose()) std::cout << "  [Д2Б5] Вытесненная заявка " << requestId << " удалена из ожидающих заявок пакета\n";
     }
 }
 
@@ -184,7 +197,7 @@ void SelectionDispatcher::chooseBatch()
     activeBatch_ = true;
     activeSourceId_ = bestSource;
     inService_ = 0;
-    std::cout << "  [Д2Б5] Создан фиксированный пакет источника И"
+    if (verbose()) std::cout << "  [Д2Б5] Создан фиксированный пакет источника И"
               << bestSource << " из " << batchIds_.size() << " заявок\n";
 }
 
@@ -193,9 +206,9 @@ void SelectionDispatcher::onFinished(const Request& request)
     if (!activeBatch_ || inService_ <= 0 || request.sourceId() != activeSourceId_)
         throw std::logic_error("Завершена заявка вне текущего пакета");
     --inService_;
-    std::cout << "  [Д2Б5] В обслуживании из текущего пакета осталось: " << inService_ << "\n";
+    if (verbose()) std::cout << "  [Д2Б5] В обслуживании из текущего пакета осталось: " << inService_ << "\n";
     if (inService_ == 0 && batchIds_.empty()) {
-        std::cout << "  [Д2Б5] Пакет И" << activeSourceId_ << " полностью обслужен\n";
+        if (verbose()) std::cout << "  [Д2Б5] Пакет И" << activeSourceId_ << " полностью обслужен\n";
         activeBatch_ = false;
         activeSourceId_ = 0;
     }
@@ -221,27 +234,29 @@ void SelectionDispatcher::dispatch(double now, bool canStartBatch)
         ++inService_;
         pointer_ = (index + 1) % static_cast<int>(devices_.size());
         model_.scheduleFinish(request.id(), device.id(), now + duration);
-        std::cout << "  [Д2П2, ПЗ1] Заявка " << request.id() << " -> П"
-                  << device.id() << ", окончание в t=" << now + duration << "\n";
+        if (verbose()) std::cout << "  [Д2П2, ПЗ1] Заявка " << request.id() << " -> П" << device.id() << ", окончание в t=" << now + duration << "\n";
     }
 }
 
 bool Simulation::Event::operator>(const Event& other) const
 {
     if (time != other.time) return time > other.time;
-    return order > other.order; // одинаковое время: порядок добавления
+    return order > other.order;
 }
 
 Simulation::Simulation(int sourceCount, int deviceCount, int bufferCapacity,
                        double generationEndTime, double minInterval,
-                       double maxInterval, double meanServiceTime, unsigned seed): 
-    rng_(seed), buffer_(bufferCapacity),
+                       double maxInterval, double meanServiceTime, unsigned seed, bool verbose, int generationLimit): 
+    rng_(seed),
+    buffer_(bufferCapacity),
     selection_(buffer_, devices_, *this),
     placement_(buffer_, selection_),
-    generationEndTime_(generationEndTime)
+    generationEndTime_(generationEndTime),
+    verbose_(verbose),
+    generationLimit_(generationLimit)
 {
     if (sourceCount <= 0 || deviceCount <= 0 || generationEndTime <= 0 ||
-        minInterval <= 0 || maxInterval < minInterval || meanServiceTime <= 0) {
+        minInterval <= 0 || maxInterval < minInterval || meanServiceTime <= 0 || generationLimit < 0) {
         throw std::invalid_argument("Некорректные параметры системы");
     }
     sources_.reserve(sourceCount);
@@ -257,7 +272,7 @@ Simulation::Simulation(int sourceCount, int deviceCount, int bufferCapacity,
 
 void Simulation::scheduleGeneration(int sourceId, double time)
 {
-    if (time <= generationEndTime_)
+    if (generationLimit_ > 0 || time <= generationEndTime_)
         events_.push(Event{time, nextOrder_++, 0, sourceId, 0, 0});
 }
 
@@ -270,23 +285,25 @@ void Simulation::scheduleFinish(int requestId, int deviceId, double time)
 
 bool Simulation::step()
 {
+    // В автоматическом режиме после N заявок не создаём новые,
+    // но продолжаем обслуживать заявки, оставшиеся в системе.
+    while (generationLimit_ > 0 && generatedTotal_ >= generationLimit_ &&
+           !events_.empty() && events_.top().type == 0) events_.pop();
     if (events_.empty()) return false;
     Event event = events_.top();
     events_.pop();
     currentTime_ = event.time;
-    std::cout << "\n=== t=" << currentTime_ << " ===\n";
+    if (verbose_) std::cout << "\n=== t=" << currentTime_ << " ===\n";
 
     bool canStartBatch = false;
     if (event.type == 0) {
         Source& source = sources_.at(event.sourceId - 1);
         Request request = source.generateRequest(currentTime_);
-        std::cout << "  Генерация: И" << source.id()
-                  << " создал заявку " << request.id() << "\n";
+        ++generatedTotal_;
+        if (verbose_) std::cout << "  Генерация: И" << source.id() << " создал заявку " << request.id() << "\n";
         scheduleGeneration(source.id(), currentTime_ + source.nextInterval());
         placement_.receive(request);
-
         // Исключение для старта: без него система никогда не обслужит
-        // первую заявку (ведь первого события освобождения ещё не было).
         canStartBatch = std::all_of(devices_.begin(), devices_.end(),
                                     [](const Device& d) { return d.isFree(); });
     } else {
@@ -296,7 +313,7 @@ bool Simulation::step()
             throw std::logic_error("Событие завершения не совпадает с заявкой прибора");
         waitsBySource_[completed.sourceId()].push_back(completed.waitingTime());
         servicesBySource_[completed.sourceId()].push_back(completed.serviceTime());
-        std::cout << "  Завершена заявка " << completed.id() << " на П"
+        if (verbose_) std::cout << "  Завершена заявка " << completed.id() << " на П"
                   << device.id() << " (ожидание=" << completed.waitingTime()
                   << ", обслуживание=" << completed.serviceTime() << ")\n";
         selection_.onFinished(completed);
@@ -316,7 +333,7 @@ bool Simulation::step()
     if (busyCount != selection_.inService())
         throw std::logic_error("Счётчик inService не совпадает с занятостью приборов");
 
-    showState();
+    if (verbose_) showState();
     return true;
 }
 
@@ -375,8 +392,17 @@ void Simulation::runAuto()
 void Simulation::showResults() const
 {
     std::cout << "\n========== ИТОГИ (ОР1) ==========\n";
-    std::cout << "Источники: И | ген | отказ | Pотк | Tож | Tобсл | Tсист | Dож | Dобсл\n";
-    std::cout << std::fixed << std::setprecision(3);
+    std::cout << "Источники — отказы:\n";
+    cell("И", 4); cell("ген", 9); cell("отказ", 9); cell("Pотк", 9); std::cout << '\n';
+    for (const Source& s : sources_) {
+        const int refused = placement_.refusedFor(s.id());
+        const double p = s.generatedCount() ? static_cast<double>(refused) / s.generatedCount() : 0.0;
+        cell("И" + std::to_string(s.id()), 4); cell(s.generatedCount(), 9);
+        cell(refused, 9); cell(p, 9); std::cout << '\n';
+    }
+    std::cout << "\nИсточники — временные характеристики:\n";
+    cell("И", 4); cell("Tож", 10); cell("Tобсл", 10); cell("Tсист", 10);
+    cell("Dож", 10); cell("Dобсл", 10); std::cout << '\n';
     for (const Source& s : sources_) {
         const auto waitIt = waitsBySource_.find(s.id());
         const auto servIt = servicesBySource_.find(s.id());
@@ -384,17 +410,56 @@ void Simulation::showResults() const
         const auto& waits = waitIt == waitsBySource_.end() ? empty : waitIt->second;
         const auto& services = servIt == servicesBySource_.end() ? empty : servIt->second;
         double w = average(waits), d = average(services);
-        const int refused = placement_.refusedFor(s.id());
-        const double p = s.generatedCount() ? static_cast<double>(refused) / s.generatedCount() : 0.0;
-        std::cout << "И" << s.id() << " | " << s.generatedCount() << " | " << refused
-                  << " | " << p << " | " << w << " | " << d << " | " << w + d
-                  << " | " << variance(waits) << " | " << variance(services) << "\n";
+        cell("И" + std::to_string(s.id()), 4); cell(w, 10); cell(d, 10);
+        cell(w + d, 10); cell(variance(waits), 10); cell(variance(services), 10);
+        std::cout << '\n';
     }
-    std::cout << "\nПриборы: П | обработано | время занятости | Kисп\n";
+    std::cout << "\nПриборы:\n";
+    cell("П", 4); cell("обработано", 12); cell("время занятости", 19); cell("Kисп", 9);
+    std::cout << '\n';
     for (const Device& d : devices_) {
-        double utilization = currentTime_ > 0 ? d.busyTime() / currentTime_ : 0.0;
-        std::cout << "П" << d.id() << " | " << d.servedCount() << " | "
-                  << d.busyTime() << " | " << utilization << "\n";
+        const double utilization = currentTime_ > 0 ? d.busyTime() / currentTime_ : 0.0;
+        cell("П" + std::to_string(d.id()), 4); cell(d.servedCount(), 12);
+        cell(d.busyTime(), 19); cell(utilization, 9); std::cout << '\n';
     }
-    std::cout << "Время реализации: " << currentTime_ << "\n";
+    std::cout << "Время реализации: " << std::fixed << std::setprecision(3)
+              << currentTime_ << "\n";
+}
+
+RunStatistics Simulation::statistics() const
+{
+    RunStatistics result;
+    result.realizationTime = currentTime_;
+
+    for (const Source& s : sources_) {
+        RunSourceStatistics item;
+        item.generated = s.generatedCount();
+        item.refused = placement_.refusedFor(s.id());
+
+        const auto waitIt = waitsBySource_.find(s.id());
+        if (waitIt != waitsBySource_.end()) {
+            for (double x : waitIt->second) {
+                ++item.completed;
+                item.sumWait += x;
+                item.sumWaitSquares += x * x;
+            }
+        }
+
+        const auto servIt = servicesBySource_.find(s.id());
+        if (servIt != servicesBySource_.end()) {
+            for (double x : servIt->second) {
+                item.sumService += x;
+                item.sumServiceSquares += x * x;
+            }
+        }
+
+        if (item.generated != item.refused + item.completed)
+            throw std::logic_error("Нарушен баланс заявок источника");
+        result.sources.push_back(item);
+    }
+
+    for (const Device& d : devices_)
+        result.devices.push_back({d.servedCount(), d.busyTime()});
+
+    return result;
 }
